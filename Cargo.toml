@@ -11,12 +11,39 @@ categories = ["network-programming", "asynchronous"]
 keywords = ["quic", "network", "secure"]
 build = "scripts/build.rs"
 include = [
-    "*/*.md",
+    #
+    # The crate has to stay under the 10MB crates.io limit, and the tree it is
+    # cut from is far larger than that. Measured on this branch, gzipped the way
+    # cargo packages:
+    #
+    #   19.7MB  everything the previous list named
+    #   16.9MB  without the PGO databases, the unit tests and the non-root docs
+    #    7.9MB  also without submodules/openssl
+    #
+    # So all four exclusions are needed, and the last one is the only one that
+    # costs anything. See the notes against each below.
+    #
+    # Narrowed to leave out the profile-guided optimization databases under
+    # src/bin/*/pgo_*, 7.1MB of the repository and nothing the crate can use:
+    # QUIC_PGO defaults OFF and scripts/build.rs never turns it on, so
+    # CMakeLists only looks for a .pgd when a build this crate does not do asks
+    # for one.
+    #
+    "/README.md",
     "/*.toml",
     "/cmake",
     "/CMakeLists.txt",
     "/LICENSE",
     "/submodules/CMakeLists.txt",
+    #
+    # quictls only. submodules/openssl is another 38MB of sources and the crate
+    # cannot carry both; between them this is the one the default build uses --
+    # quictls on Linux, and on Windows with the `quictls` feature. What the
+    # published crate therefore cannot do is `features = ["openssl"]`, which
+    # builds OpenSSL from that submodule and only has an effect on Windows;
+    # `openssl_external`, which links a system OpenSSL, is unaffected, as is
+    # everything else. Build from a git checkout for that one combination.
+    #
     "/submodules/quictls/*.*",
     "/submodules/quictls/apps",
     "/submodules/quictls/CHANGES",
@@ -40,38 +67,34 @@ include = [
     "/submodules/quictls/ssl",
     "/submodules/quictls/tools",
     "/submodules/quictls/util",
-    "/submodules/openssl/*.*",
-    "/submodules/openssl/apps",
-    "/submodules/openssl/CHANGES",
-    "/submodules/openssl/config",
-    "/submodules/openssl/Configure",
-    "/submodules/openssl/Configurations",
-    "/submodules/openssl/crypto",
-    "/submodules/openssl/engines",
-    "/submodules/openssl/external",
-    "/submodules/openssl/include",
-    "/submodules/openssl/ms",
-    "/submodules/openssl/os-dep",
-    "/submodules/openssl/ssl",
-    "/submodules/openssl/tools",
-    "/submodules/openssl/fuzz/*.c",
-    "/submodules/openssl/fuzz/*.h",
-    "/submodules/openssl/fuzz/*.py",
-    "/submodules/openssl/fuzz/*.pl",
-    "/submodules/openssl/fuzz/build.info",
-    "/submodules/openssl/doc",
-    "/submodules/openssl/exporters",
-    "/submodules/openssl/providers",
-    "/submodules/openssl/util",
     "/submodules/xdp-for-windows/published/external",
     "/scripts/build.rs",
     "/src/**/*.rs",
-    "/src/bin",
-    "/src/core",
+    "/src/bin/*.*",
+    "/src/bin/CMakeLists.txt",
+    "/src/bin/darwin",
+    "/src/bin/linux",
+    "/src/bin/static",
+    "/src/bin/winuser_fuzz",
+    "/src/bin/winuser/*.*",
+    "/src/bin/winkernel/*.*",
+    #
+    # Narrowed rather than naming the directories, so that the unit tests under
+    # them stay out of the crate: QUIC_BUILD_TEST is OFF by default and
+    # scripts/build.rs never turns it on, so nothing the crate builds reaches
+    # them. Worth 824KB.
+    #
+    "/src/core/*.c",
+    "/src/core/*.h",
+    "/src/core/*.vcxproj",
+    "/src/core/CMakeLists.txt",
     "/src/inc",
     "/src/generated",
     "/src/manifest",
-    "/src/platform",
+    "/src/platform/*.c",
+    "/src/platform/*.h",
+    "/src/platform/*.vcxproj",
+    "/src/platform/CMakeLists.txt",
     "/THIRD-PARTY-NOTICES",
 ]
 
