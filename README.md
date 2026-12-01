@@ -1,3 +1,25 @@
+> [!NOTE]
+> **This is a fork, and the library in it is upstream's.**
+>
+> The `main` branch here is a plain mirror of
+> [microsoft/msquic](https://github.com/microsoft/msquic), kept so that it can be
+> synced from upstream without carrying anything of ours. `masakoz-main`, the
+> default branch, is `main` plus the packaging change below and nothing else: no
+> source, build or behaviour of MsQuic is modified, and anything that should be
+> is sent upstream instead.
+>
+> The one difference is the crate name. The Rust crate is published as
+> [`masakoz-msquic`](https://crates.io/crates/masakoz-msquic), because `msquic`
+> on crates.io is Microsoft's, and a crate that depends on this tree cannot be
+> published otherwise. Consumers that want to keep writing `msquic::` rename the
+> dependency:
+>
+> ```toml
+> msquic = { package = "masakoz-msquic", version = "2.7.0-beta" }
+> ```
+>
+> The README below is upstream's.
+
 <h1 align="center"><img src="docs/images/readme_logo.png" width="500" alt="MsQuic logo"/></h1>
 
 [![Discord](https://img.shields.io/discord/827744285595271168?label=Discord&logo=discord&logoColor=white&color=7289DA)](https://discord.gg/YGAtCwTSsc)

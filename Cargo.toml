@@ -1,11 +1,11 @@
 [package]
-name = "msquic"
+name = "masakoz-msquic"
 version = "2.7.0-beta"
 edition = "2021"
-authors = ["Microsoft"]
-description = "Microsoft implementation of the IETF QUIC protocol"
+authors = ["Microsoft", "Masahiro Kozuka"]
+description = "Masahiro Kozuka's fork of Microsoft implementation of the IETF QUIC protocol"
 readme = "README.md"
-repository = "https://github.com/microsoft/msquic/"
+repository = "https://github.com/masa-koz/msquic/"
 license = "MIT"
 categories = ["network-programming", "asynchronous"]
 keywords = ["quic", "network", "secure"]
