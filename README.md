@@ -5,7 +5,9 @@ A fork of [MsQuic](https://github.com/microsoft/msquic), maintained by
 
 It adds client-initiated connection migration and the QUIC extensions built on
 top of it — multipath, NAT traversal, address discovery, server-initiated
-migration — none of which are available in upstream MsQuic today.
+migration — and QMux, which carries the same streams and datagrams over TLS on
+TCP for networks that will not pass QUIC. None of this is available in upstream
+MsQuic today.
 
 Everything else is upstream MsQuic: same API, same build, same MIT license.
 
@@ -39,11 +41,29 @@ If that happens, use upstream.
 | Address Discovery | [draft-ietf-quic-address-discovery](https://tools.ietf.org/html/draft-ietf-quic-address-discovery/) | not upstream |
 | Server Initiated Migration | [draft-kozuka-quic-server-migration](https://datatracker.ietf.org/doc/html/draft-kozuka-quic-server-migration/) | not upstream |
 | NAT Traversal | [draft-seemann-quic-nat-traversal](https://datatracker.ietf.org/doc/html/draft-seemann-quic-nat-traversal/) | not upstream |
+| QMux | [draft-ietf-quic-qmux](https://datatracker.ietf.org/doc/html/draft-ietf-quic-qmux/) | not upstream |
 
 There are no other intentional behavioural differences. If you find one that is
 not listed here, please open an issue — it is a bug.
 
-<!-- TODO: usage guides for the multipath and NAT traversal extensions -->
+### QMux
+
+QMux gives an application the stream and datagram operations of QUIC over a
+reliable byte stream instead of UDP: QUIC frames, carried in length-delimited
+records, over TLS on TCP. It is for the networks that drop or throttle QUIC,
+where the alternative is a second protocol stack and a second set of stream
+semantics.
+
+Three entry points open one — `ConnectionQmuxOpen`,
+`ConnectionQmuxOpenInPartition` and `ListenerQmuxOpen` — and everything after
+that is the API you already use: the same streams, datagrams, settings and
+events. Nothing about a UDP connection changes.
+
+It needs TCP from the datapath, which only the epoll (Linux) and Windows
+user-mode datapaths provide, so QMux is unavailable on macOS, on io_uring and
+in kernel mode.
+
+<!-- TODO: usage guides for the multipath, NAT traversal and QMux extensions -->
 
 ## Interoperability and testing
 
