@@ -40,11 +40,47 @@ If that happens, use upstream.
 | Multipath | [RFC 10069](https://www.rfc-editor.org/rfc/rfc10069.html) | [PR #4724](https://github.com/microsoft/msquic/pull/4724), open |
 | Address Discovery | [draft-ietf-quic-address-discovery](https://tools.ietf.org/html/draft-ietf-quic-address-discovery/) | not upstream |
 | Server Initiated Migration | [draft-kozuka-quic-server-migration](https://datatracker.ietf.org/doc/html/draft-kozuka-quic-server-migration/) | not upstream |
-| NAT Traversal | [draft-seemann-quic-nat-traversal](https://datatracker.ietf.org/doc/html/draft-seemann-quic-nat-traversal/) | not upstream |
+| NAT Traversal | [draft-kozuka-quic-stateless-punch](https://datatracker.ietf.org/doc/html/draft-kozuka-quic-stateless-punch/), with [draft-munizaga-quic-alternative-server-address](https://datatracker.ietf.org/doc/html/draft-munizaga-quic-alternative-server-address/) | not upstream |
+| Peer Address Advertisement | [draft-seemann-quic-nat-traversal](https://datatracker.ietf.org/doc/html/draft-seemann-quic-nat-traversal/) | not upstream |
 | QMux | [draft-ietf-quic-qmux](https://datatracker.ietf.org/doc/html/draft-ietf-quic-qmux/) | not upstream |
 
 There are no other intentional behavioural differences. If you find one that is
 not listed here, please open an issue — it is a bug.
+
+### NAT traversal
+
+NAT traversal is two extensions together, which is a change from what this
+fork first implemented.
+
+The server's reachable addresses come from
+[draft-munizaga-quic-alternative-server-address](https://datatracker.ietf.org/doc/html/draft-munizaga-quic-alternative-server-address/):
+one frame carries the whole advertised set, a newer frame replaces it, and
+leaving an address out is how it is withdrawn. A client says it accepts the
+list by advertising the transport parameter; a server never sends it.
+
+The punch request is
+[draft-kozuka-quic-stateless-punch](https://datatracker.ietf.org/doc/html/draft-kozuka-quic-stateless-punch/).
+Its frame names both halves of a candidate pair -- the client's own endpoint
+and the server endpoint the server advertised -- so the server keeps no
+per-attempt state and needs no sequence number to look a request up by. Both
+endpoints advertise the parameter, and a client must advertise the alternative
+address parameter as well, since the candidate pairs are formed against the set
+that frame carries.
+
+That replaced the `PUNCH_ME_NOW` frames of
+[draft-seemann-quic-nat-traversal](https://datatracker.ietf.org/doc/html/draft-seemann-quic-nat-traversal/),
+which paired a request to an advertised address by a per-address sequence
+number the single advertised set cannot express. Those codepoints are retired.
+What remains of that draft here is `ADD_ADDRESS` and `REMOVE_ADDRESS`, which is
+how a peer's addresses arrive when the alternative address extension was not
+negotiated -- with server-initiated migration, for instance, where the server
+drives path creation and a client has no business adding paths of its own.
+
+Which of it a connection uses is one setting, `AddAddressMode`: `AUTO` tracks
+both ends' addresses and manages paths to match, `NAT_TRAVERSAL` opens a path
+only where a candidate was configured and punches first, and `MANUAL` reports
+every change and touches nothing. See
+[docs/Settings.md](docs/Settings.md).
 
 ### QMux
 
@@ -69,6 +105,13 @@ in kernel mode.
 
 Multipath interoperability has been verified against
 [noq](https://github.com/n0-computer/noq).
+
+Stateless punch is the one mechanism a single host cannot test: with both
+endpoints on one machine the direct path works whether or not a punch packet
+was ever sent. `scripts/nat-punch-test.sh` builds Linux network namespaces with
+real NATs in the path and runs the endpoints inside them; see
+[docs/nat-punch-testing.md](docs/nat-punch-testing.md). It is deliberately not
+a CI job.
 
 CI is upstream's, minus the jobs that require Microsoft-internal resources, plus
 tests covering each of the extensions above.
