@@ -1,6 +1,9 @@
 #include "platform_internal.h"
 #include "picotls.h"
 #include "picotls/minicrypto.h"
+#ifdef _KERNEL_MODE
+#include "picotls/ptlsbcrypt.h"
+#endif
 #ifndef _WIN32
 //
 // On non-Windows platforms the server certificate and private key are loaded
@@ -811,7 +814,16 @@ CxPlatTlsSecConfigCreate(
 
     SecurityConfig->Ctx.random_bytes = ptls_minicrypto_random_bytes;
     SecurityConfig->Ctx.get_time = &ptls_get_time;
+#ifdef _KERNEL_MODE
+    //
+    // Kernel mode does the key exchange with BCrypt over P-384 and P-521.
+    // X25519 and P-256 are left out, as 256-bit elliptic curves are now
+    // thought to be weaker than expected.
+    //
+    SecurityConfig->Ctx.key_exchanges = ptls_bcrypt_key_exchanges;
+#else
     SecurityConfig->Ctx.key_exchanges = ptls_minicrypto_key_exchanges;
+#endif
     SecurityConfig->Ctx.cipher_suites = ptls_minicrypto_cipher_suites;
 
     //
