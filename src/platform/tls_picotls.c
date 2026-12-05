@@ -1,8 +1,9 @@
 #include "platform_internal.h"
 #include "picotls.h"
-#include "picotls/minicrypto.h"
-#ifdef _KERNEL_MODE
+#ifdef _WIN32
 #include "picotls/ptlsbcrypt.h"
+#else
+#include "picotls/openssl.h"
 #endif
 #ifndef _WIN32
 //
@@ -27,6 +28,55 @@
 #endif
 #ifdef QUIC_CLOG
 #include "tls_picotls.c.clog.h"
+#endif
+
+//
+// The crypto picotls uses for the handshake: BCrypt on Windows (user and
+// kernel mode), OpenSSL (quictls, as crypt_openssl.c uses) elsewhere.
+//
+// The key exchange is done over P-384 and P-521 only. X25519 and P-256 are left
+// out, as 256-bit elliptic curves are now thought to be weaker than expected.
+//
+#ifdef _WIN32
+
+static
+void
+CxPlatTlsRandom(
+    void* Buffer,
+    size_t Length
+    )
+{
+    //
+    // picotls can't be told of a failure; a random number generator that fails
+    // leaves nothing safe to do.
+    //
+    CXPLAT_FRE_ASSERT(Length <= UINT32_MAX);
+    CXPLAT_FRE_ASSERT(QUIC_SUCCEEDED(CxPlatRandom((uint32_t)Length, Buffer)));
+}
+
+static ptls_cipher_suite_t* CxPlatTlsCipherSuites[] = {
+    &ptls_bcrypt_aes256gcmsha384, // Ciphers used with SHA-384 must be first.
+    &ptls_bcrypt_aes128gcmsha256,
+    NULL
+};
+
+static ptls_key_exchange_algorithm_t* CxPlatTlsKeyExchanges[] = {
+    &ptls_bcrypt_secp384r1,
+    &ptls_bcrypt_secp521r1,
+    NULL
+};
+
+#else
+
+static ptls_key_exchange_algorithm_t* CxPlatTlsKeyExchanges[] = {
+    &ptls_openssl_secp384r1,
+    &ptls_openssl_secp521r1,
+    NULL
+};
+
+#define CxPlatTlsRandom ptls_openssl_random_bytes
+#define CxPlatTlsCipherSuites ptls_openssl_cipher_suites
+
 #endif
 
 typedef struct CXPLAT_SEC_CONFIG {
@@ -812,19 +862,10 @@ CxPlatTlsSecConfigCreate(
     // Create the a SSL context for the security config.
     //
 
-    SecurityConfig->Ctx.random_bytes = ptls_minicrypto_random_bytes;
+    SecurityConfig->Ctx.random_bytes = CxPlatTlsRandom;
     SecurityConfig->Ctx.get_time = &ptls_get_time;
-#ifdef _KERNEL_MODE
-    //
-    // Kernel mode does the key exchange with BCrypt over P-384 and P-521.
-    // X25519 and P-256 are left out, as 256-bit elliptic curves are now
-    // thought to be weaker than expected.
-    //
-    SecurityConfig->Ctx.key_exchanges = ptls_bcrypt_key_exchanges;
-#else
-    SecurityConfig->Ctx.key_exchanges = ptls_minicrypto_key_exchanges;
-#endif
-    SecurityConfig->Ctx.cipher_suites = ptls_minicrypto_cipher_suites;
+    SecurityConfig->Ctx.key_exchanges = CxPlatTlsKeyExchanges;
+    SecurityConfig->Ctx.cipher_suites = CxPlatTlsCipherSuites;
 
     //
     // QUIC carries no EndOfEarlyData message (RFC 9001, Section 8.3), and the

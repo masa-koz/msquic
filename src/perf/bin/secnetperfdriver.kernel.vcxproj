@@ -28,14 +28,8 @@
     <ProjectReference Condition="'$(QuicTls)'=='picotls'" Include="..\..\..\src\platform\platform-picotls.kernel.vcxproj">
       <Project>{BE1979FB-6B0E-4BBB-815C-532E8B649AC9}</Project>
     </ProjectReference>
-    <ProjectReference Condition="'$(QuicTls)'=='picotls'" Include="..\..\..\picotls-minicrypto.kernel.vcxproj">
-      <Project>{7D94BD9D-6867-4C61-BEE4-9B11360541CD}</Project>
-    </ProjectReference>
-    <ProjectReference Condition="'$(QuicTls)'=='picotls'" Include="..\..\..\picotls-bcrypt.kernel.vcxproj">
+    <ProjectReference Condition="'$(QuicTls)'=='picotls'" Include="..\..\..\picotls.kernel.vcxproj">
       <Project>{F13D36C8-6A09-4B41-9814-7A087857DF60}</Project>
-    </ProjectReference>
-    <ProjectReference Condition="'$(QuicTls)'=='picotls'" Include="..\..\..\cifra.kernel.vcxproj">
-      <Project>{56ECEC7B-2232-475A-8371-33517967F0F3}</Project>
     </ProjectReference>
     <ProjectReference Include="..\lib\perflib.kernel.vcxproj">
       <Project>{11633785-79cc-4c7d-ab6a-aecdf29a1fa7}</Project>
