@@ -19,6 +19,8 @@
     </ProjectConfiguration>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="submodules\picotls\lib\hpke.c" />
+    <ClCompile Include="submodules\picotls\lib\picotls.c" />
     <ClCompile Include="submodules\picotls\lib\ptlsbcrypt.c" />
   </ItemGroup>
   <PropertyGroup>
@@ -34,7 +36,7 @@
     <UseInternalMSUniCrtPackage>true</UseInternalMSUniCrtPackage>
     <UndockedKernelModeBuild>true</UndockedKernelModeBuild>
     <WindowsTargetPlatformVersion>$(LatestTargetPlatformVersion)</WindowsTargetPlatformVersion>
-    <ProjectName>picotls-bcrypt.kernel</ProjectName>
+    <ProjectName>picotls.kernel</ProjectName>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Label="Configuration">
@@ -65,7 +67,7 @@
     <CodeAnalysisTreatWarningsAsErrors>true</CodeAnalysisTreatWarningsAsErrors>
   </PropertyGroup>
   <PropertyGroup>
-    <TargetName>picotls-bcrypt</TargetName>
+    <TargetName>picotls</TargetName>
     <IntDir>$(SolutionDir)build\winkernel\$(Platform)_$(Configuration)_$(QuicTls)\obj\$(ProjectName)\</IntDir>
     <OutDir>$(SolutionDir)build\winkernel\$(Platform)_$(Configuration)_$(QuicTls)\bin\</OutDir>
   </PropertyGroup>
@@ -77,7 +79,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>submodules\picotls\include;submodules\picotls\picotlsvs\picotls;submodules\picotls\deps\cifra\src;submodules\picotls\deps\cifra\src\ext;src\inc;$(SolutionDir)build\winkernel\$(Platform)_$(Configuration)_$(QuicTls)\inc;$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>submodules\picotls\include;submodules\picotls\picotlsvs\picotls;src\inc;$(SolutionDir)build\winkernel\$(Platform)_$(Configuration)_$(QuicTls)\inc;$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
       <WholeProgramOptimization>true</WholeProgramOptimization>
       <AdditionalOptions Condition="'$(Platform)'!='x64'">/Gw /kernel /ZH:SHA_256</AdditionalOptions>
