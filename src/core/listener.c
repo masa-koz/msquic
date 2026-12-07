@@ -922,7 +922,15 @@ QuicListenerAcceptConnection(
                 Connection->CibirId[0]));
     }
 
-    if (!QuicPathIDGenerateNewSourceCid(Connection->Paths.Paths[0].PathID, TRUE)) {
+    //
+    // Only if the connection has not taken one already. It does that for
+    // itself when something has to go out before this point -- an ACK for the
+    // first part of a ClientHello that spans datagrams -- and changing the
+    // source CID after that packet is what RFC 9000 section 7.2 forbids
+    // (microsoft/msquic#4905).
+    //
+    if (QuicPathIDSendsWithClientChosenCid(Connection->Paths.Paths[0].PathID) &&
+        !QuicPathIDGenerateNewSourceCid(Connection->Paths.Paths[0].PathID, TRUE)) {
         return;
     }
 

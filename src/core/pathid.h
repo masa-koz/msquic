@@ -361,6 +361,15 @@ QuicPathIDTraceRundown(
     );
 
 //
+// Whether a packet sent now would carry the CID the client chose rather than
+// one of ours.
+//
+BOOLEAN
+QuicPathIDSendsWithClientChosenCid(
+    _In_ const QUIC_PATHID* PathID
+    );
+
+//
 // Generates a new source connection ID.
 //
 _IRQL_requires_max_(PASSIVE_LEVEL)

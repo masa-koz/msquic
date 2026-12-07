@@ -2545,6 +2545,27 @@ QuicSendFlush(
         Send->SendFlags &= ~QUIC_CONN_SEND_FLAG_PATH_CIDS_BLOCKED;
     }
 
+    //
+    // A server sends with the CID the client chose until the listener accepts
+    // the connection, which is where it takes one of its own. The ack timer
+    // firing while the rest of a ClientHello that spans datagrams is still on
+    // the way puts a packet ahead of that, and the client then takes the CID
+    // that packet carried as ours for the connection: RFC 9000 section 7.2
+    // has it discard the ServerHello that follows with a different one
+    // (microsoft/msquic#4905). So take ours here instead, before anything goes
+    // out, and leave the accept path with nothing to change.
+    //
+    // A QMux connection has no path ID and sends without a source CID at all,
+    // so the NULL test below leaves it alone.
+    //
+    QUIC_PATHID* InitialPathID = QuicPathGetActive(&Connection->Paths)->PathID;
+    if (QuicConnIsServer(Connection) &&
+        !Connection->State.ListenerAccepted &&
+        InitialPathID != NULL &&
+        QuicPathIDSendsWithClientChosenCid(InitialPathID)) {
+        QuicPathIDGenerateNewSourceCid(InitialPathID, TRUE);
+    }
+
     QUIC_PATH* Path;
     if (Send->FlushForPacing) {
         Path = Send->PacingPath;

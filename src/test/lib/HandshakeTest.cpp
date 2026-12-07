@@ -4706,6 +4706,166 @@ QuicTestCibirExtension(
 
 #endif // QUIC_API_ENABLE_PREVIEW_FEATURES
 
+//
+// Drops one packet of a client's first flight and watches the source CID of
+// everything the server sends back.
+//
+struct SplitClientHelloHelper : public DatapathHook
+{
+    uint16_t ServerPort;
+    uint32_t ClientInitialsSeen {0};
+    bool DroppedPart {false};
+    uint8_t FirstServerCid[QUIC_MAX_CONNECTION_ID_LENGTH_V1] {0};
+    uint8_t FirstServerCidLength {0};
+    uint32_t ServerPacketsSeen {0};
+    bool ServerCidChanged {false};
+
+    SplitClientHelloHelper(uint16_t Port) : ServerPort(Port) {
+        DatapathHooks::Instance->AddHook(this);
+    }
+    ~SplitClientHelloHelper() {
+        DatapathHooks::Instance->RemoveHook(this);
+    }
+
+    _IRQL_requires_max_(DISPATCH_LEVEL)
+    BOOLEAN
+    Receive(
+        _Inout_ struct CXPLAT_RECV_DATA* Datagram
+        ) {
+        const uint8_t* Packet = Datagram->Buffer;
+        if (Datagram->BufferLength < 7 || !(Packet[0] & 0x80)) {
+            return FALSE; // Not a long header, so no source CID to watch.
+        }
+        if (Packet[1] != 0 || Packet[2] != 0 || Packet[3] != 0 || Packet[4] != 1) {
+            return FALSE; // Only version 1 has the packet types below.
+        }
+        const uint8_t DestCidLength = Packet[5];
+        if (Datagram->BufferLength < 7u + DestCidLength) {
+            return FALSE;
+        }
+        const uint8_t SourceCidLength = Packet[6 + DestCidLength];
+        if (Datagram->BufferLength < 7u + DestCidLength + SourceCidLength ||
+            SourceCidLength > sizeof(FirstServerCid)) {
+            return FALSE;
+        }
+        const uint8_t* SourceCid = Packet + 7 + DestCidLength;
+        const uint8_t PacketType = (Packet[0] & 0x30) >> 4;
+
+        if (QuicAddrGetPort(&Datagram->Route->LocalAddress) == ServerPort) {
+            //
+            // On its way to the server. Dropping the second packet of the
+            // client's first flight leaves the ClientHello incomplete, so the
+            // listener cannot accept the connection yet while the server's ack
+            // timer runs out -- the window the source CID used to change in.
+            //
+            if (PacketType == 0 && ++ClientInitialsSeen == 2 && !DroppedPart) {
+                DroppedPart = true;
+                return TRUE;
+            }
+            return FALSE;
+        }
+
+        if (PacketType == 3) {
+            return FALSE; // A Retry's CID is a step of its own (RFC 9000 7.2).
+        }
+
+        ServerPacketsSeen++;
+        if (FirstServerCidLength == 0) {
+            FirstServerCidLength = SourceCidLength;
+            memcpy(FirstServerCid, SourceCid, SourceCidLength);
+        } else if (
+            SourceCidLength != FirstServerCidLength ||
+            memcmp(SourceCid, FirstServerCid, SourceCidLength) != 0) {
+            ServerCidChanged = true;
+        }
+        return FALSE;
+    }
+};
+
+void
+QuicTestSplitClientHelloSourceCid(
+    const FamilyArgs& Params
+    )
+{
+    const int Family = Params.Family;
+    QUIC_ADDRESS_FAMILY QuicAddrFamily =
+        (Family == 4) ? QUIC_ADDRESS_FAMILY_INET : QUIC_ADDRESS_FAMILY_INET6;
+
+    MsQuicRegistration Registration(true);
+    TEST_QUIC_SUCCEEDED(Registration.GetInitStatus());
+
+    MsQuicConfiguration ServerConfiguration(Registration, "MsQuicTest", ServerSelfSignedCredConfig);
+    TEST_QUIC_SUCCEEDED(ServerConfiguration.GetInitStatus());
+
+    //
+    // The client needs a ClientHello that does not fit in one datagram. A long
+    // ALPN list is how to ask for one through the API; an ML-KEM key share is
+    // the other way to get there, and is how microsoft/msquic#4905 was found.
+    //
+    char AlpnFiller[8][QUIC_MAX_ALPN_LENGTH + 1];
+    QUIC_BUFFER AlpnBuffers[ARRAYSIZE(AlpnFiller) + 1];
+    for (uint32_t i = 0; i < ARRAYSIZE(AlpnFiller); ++i) {
+        memset(AlpnFiller[i], 'a' + (int)i, QUIC_MAX_ALPN_LENGTH);
+        AlpnFiller[i][QUIC_MAX_ALPN_LENGTH] = '\0';
+        AlpnBuffers[i].Buffer = (uint8_t*)AlpnFiller[i];
+        AlpnBuffers[i].Length = QUIC_MAX_ALPN_LENGTH;
+    }
+    AlpnBuffers[ARRAYSIZE(AlpnFiller)].Buffer = (uint8_t*)"MsQuicTest";
+    AlpnBuffers[ARRAYSIZE(AlpnFiller)].Length = (uint32_t)strlen("MsQuicTest");
+
+    struct ConfigurationScope {
+        HQUIC Handle {nullptr};
+        ~ConfigurationScope() {
+            if (Handle != nullptr) {
+                MsQuic->ConfigurationClose(Handle);
+            }
+        }
+    } ClientConfiguration;
+
+    QUIC_SETTINGS Settings{};
+    TEST_QUIC_SUCCEEDED(
+        MsQuic->ConfigurationOpen(
+            Registration,
+            AlpnBuffers,
+            ARRAYSIZE(AlpnBuffers),
+            &Settings,
+            sizeof(Settings),
+            nullptr,
+            &ClientConfiguration.Handle));
+    MsQuicCredentialConfig ClientCredConfig;
+    TEST_QUIC_SUCCEEDED(
+        MsQuic->ConfigurationLoadCredential(
+            ClientConfiguration.Handle, &ClientCredConfig));
+
+    QuicAddr ServerLocalAddr(QuicAddrFamily);
+    MsQuicAutoAcceptListener Listener(Registration, ServerConfiguration, MsQuicConnection::NoOpCallback);
+    TEST_QUIC_SUCCEEDED(Listener.Start("MsQuicTest", &ServerLocalAddr.SockAddr));
+    TEST_QUIC_SUCCEEDED(Listener.GetInitStatus());
+    TEST_QUIC_SUCCEEDED(Listener.GetLocalAddr(ServerLocalAddr));
+
+    SplitClientHelloHelper Helper(ServerLocalAddr.GetPort());
+
+    MsQuicConnection Connection(Registration);
+    TEST_QUIC_SUCCEEDED(Connection.GetInitStatus());
+    TEST_QUIC_SUCCEEDED(
+        MsQuic->ConnectionStart(
+            Connection.Handle,
+            ClientConfiguration.Handle,
+            ServerLocalAddr.GetFamily(),
+            QUIC_TEST_LOOPBACK_FOR_AF(ServerLocalAddr.GetFamily()),
+            ServerLocalAddr.GetPort()));
+    TEST_TRUE(Connection.HandshakeCompleteEvent.WaitTimeout(TestWaitTimeout));
+    TEST_TRUE(Connection.HandshakeComplete);
+
+    //
+    // Without the drop the test says nothing, and without a second packet from
+    // the server there is nothing to compare.
+    //
+    TEST_TRUE(Helper.DroppedPart);
+    TEST_TRUE(Helper.ServerPacketsSeen > 1);
+    TEST_FALSE(Helper.ServerCidChanged);
+}
+
 void
 QuicTestClientBlockedSourcePort(
     const FamilyArgs& Params

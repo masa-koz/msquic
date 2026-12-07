@@ -2563,6 +2563,15 @@ TEST_P(WithFamilyArgs, ClientBlockedSourcePort) {
     }
 }
 
+TEST_P(WithFamilyArgs, SplitClientHelloSourceCid) {
+    TestLoggerT<ParamType> Logger("QuicTestSplitClientHelloSourceCid", GetParam());
+    if (TestingKernelMode) {
+        ASSERT_TRUE(InvokeKernelTest(FUNC(QuicTestSplitClientHelloSourceCid), GetParam()));
+    } else {
+        QuicTestSplitClientHelloSourceCid(GetParam());
+    }
+}
+
 #if QUIC_TEST_DATAPATH_HOOKS_ENABLED
 TEST_P(WithFamilyArgs, RebindPort) {
 #if defined(QUIC_API_ENABLE_PREVIEW_FEATURES)

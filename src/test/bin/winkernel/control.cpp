@@ -609,6 +609,7 @@ ExecuteTestRequest(
     RegisterTestFunction(QuicTestMultipathPathDeath);
     RegisterTestFunction(QuicTestMultipathBackupPathSurvivesActivePathDeath);
     RegisterTestFunction(QuicTestMultipathBackupStatusBeforeValidation);
+    RegisterTestFunction(QuicTestSplitClientHelloSourceCid);
     RegisterTestFunction(QuicTestMultipathPathValidationFailed);
     RegisterTestFunction(QuicTestMultipathPathValidationRetry);
     RegisterTestFunction(QuicTestMultipathPathIdReclaimed);

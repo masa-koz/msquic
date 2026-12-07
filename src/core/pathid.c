@@ -329,6 +329,26 @@ QuicPathIDSourceCidsCount(
     return Count;
 }
 
+BOOLEAN
+QuicPathIDSendsWithClientChosenCid(
+    _In_ const QUIC_PATHID* PathID
+    )
+{
+    //
+    // A packet goes out with the source CID at the head of the list, and for a
+    // server that is the one the client chose until the listener accepts the
+    // connection and puts one of ours there.
+    //
+    if (PathID->SourceCids.Next == NULL) {
+        return FALSE;
+    }
+    return
+        CXPLAT_CONTAINING_RECORD(
+            PathID->SourceCids.Next,
+            QUIC_CID_SLIST_ENTRY,
+            Link)->CID.IsClientChosen;
+}
+
 _IRQL_requires_max_(PASSIVE_LEVEL)
 QUIC_CID_SLIST_ENTRY*
 QuicPathIDGenerateNewSourceCid(
