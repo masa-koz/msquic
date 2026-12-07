@@ -148,13 +148,15 @@ typedef struct CXPLAT_TLS_CONFIG {
     BOOLEAN IsServer;
 
     //
-    // Offer only the key shares that fit a flight in a single datagram,
-    // leaving out the post-quantum ones. For callers that craft a single
-    // Initial datagram by hand and cannot split a ClientHello across two --
-    // the attack tool's valid-Initial flood is the one in the tree. Backends
-    // whose key shares are small anyway may ignore it.
+    // Offer post-quantum key shares, which take a ClientHello past what one
+    // datagram holds. Off by default because a multi-datagram ClientHello
+    // does not survive a server that sends a Retry: the server answers the
+    // first part with an Initial carrying only an ACK, then changes its source
+    // CID for the ServerHello, and RFC 9000 section 7.2 has the client discard
+    // everything after that (microsoft/msquic#4905). Backends with no
+    // post-quantum key shares to offer may ignore it.
     //
-    BOOLEAN CompactKeyShare;
+    BOOLEAN PostQuantumKeyShare;
 
     //
     // Connection context for completion callbacks.

@@ -365,6 +365,14 @@ struct TlsContext
 
         CXPLAT_TLS_CONFIG Config = {0};
         Config.IsServer = FALSE;
+        //
+        // Ask for the post-quantum key shares the library leaves off, so the
+        // flight spans datagrams and this tool keeps covering the splitting
+        // and reassembly that costs. It is the server's behaviour behind a
+        // Retry that the default protects (microsoft/msquic#4905), and this
+        // tool sends no Retry.
+        //
+        Config.PostQuantumKeyShare = TRUE;
         Config.SecConfig = ClientSecConfig;
         Config.HkdfLabels = &HkdfLabels;
         Config.AlpnBuffer = AlpnListBuffer;

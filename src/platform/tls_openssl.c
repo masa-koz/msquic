@@ -2641,10 +2641,13 @@ CxPlatTlsInitialize(
         goto Exit;
     }
 
-    if (Config->CompactKeyShare) {
+    if (!Config->PostQuantumKeyShare) {
         //
-        // Keeps a ClientHello inside one datagram for callers that cannot
-        // split one. See CXPLAT_TLS_CONFIG.
+        // Mimic the key shares schannel offers, which keeps a ClientHello
+        // inside one datagram. A multi-datagram ClientHello breaks against a
+        // server that sends a Retry (microsoft/msquic#4905), so the
+        // post-quantum ones stay off until that is fixed. See
+        // CXPLAT_TLS_CONFIG.
         //
         SSL_set1_groups_list(TlsContext->Ssl, "secp256r1:x25519");
     }
