@@ -125,6 +125,13 @@ struct PacketParams {
     uint8_t SourceCid[20];
     QUIC_FRAME_TYPE FrameTypes[2];
     uint64_t LargestAcknowledge; // For ACK Frame
+    //
+    // How much of the client's TLS output the CRYPTO frames of the send in
+    // progress have written. Reset at the start of each send, so a
+    // retransmission -- which is what the handshake's wait loop does when the
+    // server does not answer -- writes the same flight again.
+    //
+    uint16_t CryptoOffset;
 };
 
 class FuzzingData {
@@ -816,23 +823,69 @@ void WriteCryptoFrame(
         }
     }
 
-    QUIC_CRYPTO_EX Frame = {
-        0, ClientContext->State.BufferLength, ClientContext->State.Buffer
-    };
+    //
+    // A CRYPTO frame carries as much of the TLS output as this packet has room
+    // for, and the next packet continues from where this one stopped -- the
+    // way the core send path splits frames. One datagram is not enough on its
+    // own: a ClientHello that offers an ML-KEM key share is about 1500 bytes
+    // against the 1200 this sends, which is what used to leave the frame
+    // unwritten and the handshake with nothing to answer.
+    //
+    // The offset a CRYPTO frame carries is within its encryption level, while
+    // State.Buffer holds each level's output end to end, with
+    // BufferOffsetHandshake and BufferOffset1Rtt marking where the next one
+    // starts. So a chunk is clipped to the level it begins in, and the frame's
+    // offset is measured from that level's base.
+    //
+    const CXPLAT_TLS_PROCESS_STATE* State = &ClientContext->State;
+    if (PacketParams->CryptoOffset >= State->BufferLength) {
+        return; // Nothing left of this flight to write.
+    }
+
+    uint16_t LevelBase = 0;
+    uint16_t LevelEnd = State->BufferLength;
+    if (State->BufferOffset1Rtt != 0 &&
+        PacketParams->CryptoOffset >= State->BufferOffset1Rtt) {
+        LevelBase = (uint16_t)State->BufferOffset1Rtt;
+    } else if (State->BufferOffsetHandshake != 0 &&
+        PacketParams->CryptoOffset >= State->BufferOffsetHandshake) {
+        LevelBase = (uint16_t)State->BufferOffsetHandshake;
+        if (State->BufferOffset1Rtt != 0) {
+            LevelEnd = (uint16_t)State->BufferOffset1Rtt;
+        }
+    } else if (State->BufferOffsetHandshake != 0) {
+        LevelEnd = (uint16_t)State->BufferOffsetHandshake;
+    }
 
     //
-    // TODO: The code in the recvfuzzer assumes that all data produced in
-    // a single pass through CxPlatTlsProcessData will fit in a udp datagram
-    // which is not the case with openssl when ML-KEM keyshares are offered.
-    // We should update this code to allow for the splitting of CRYPTO frames
-    // in the same way the core datapath does.  Until then, we disable ML-KEM
-    // for the fuzzer only (see corresponding TODO in tls_openssl.c
+    // Room for the frame's type, offset and length, taken at their largest
+    // rather than computed exactly: a couple of bytes left unused costs
+    // nothing here.
     //
-    QuicCryptoFrameEncode(
-        &Frame,
-        Offset,
-        BufferLength,
-        Buffer);
+    const uint16_t FrameHeaderMax = sizeof(uint8_t) + 8 + 8;
+    const uint16_t Space = (uint16_t)(BufferLength - *Offset);
+    if (Space <= FrameHeaderMax) {
+        return;
+    }
+
+    uint16_t Length = (uint16_t)(LevelEnd - PacketParams->CryptoOffset);
+    if (Length > Space - FrameHeaderMax) {
+        Length = (uint16_t)(Space - FrameHeaderMax);
+    }
+
+    QUIC_CRYPTO_EX Frame = {
+        (QUIC_VAR_INT)(PacketParams->CryptoOffset - LevelBase),
+        (QUIC_VAR_INT)Length,
+        State->Buffer + PacketParams->CryptoOffset
+    };
+
+    if (QuicCryptoFrameEncode(
+            &Frame,
+            Offset,
+            BufferLength,
+            Buffer)) {
+        PacketParams->CryptoOffset += Length;
+    }
 }
 
 void WriteFrames(
@@ -962,15 +1015,27 @@ void WriteLongHeaderPacket(
             &PayloadLengthOffset,
             &PacketNumberLength);
 
-    uint16_t BufferSize = BufferLength - *HeaderLength;
+    //
+    // What the frames may use: the datagram, less the header, the encryption
+    // overhead and the packet number. The clamp below used to be the only
+    // thing keeping the packet inside the buffer, and it cuts the payload
+    // wherever it happens to land -- through a frame as readily as between
+    // two, which the peer answers with FRAME_ENCODING_ERROR. Nothing reached
+    // it while a flight was a few hundred bytes against a 1200 byte
+    // datagram; a ClientHello offering an ML-KEM key share fills the datagram
+    // and reaches it every time. Telling the frame writers the real budget
+    // leaves the clamp with only padding to trim.
+    //
+    uint16_t BufferSize =
+        (uint16_t)(BufferLength - *HeaderLength - CXPLAT_ENCRYPTION_OVERHEAD - PacketNumberLength - 1);
     uint16_t PayloadLength = 0;
     WriteFrames(&PayloadLength, BufferSize, Buffer + *HeaderLength, PacketParams, ClientContext);
     PayloadLength += GetRandom<uint8_t>(64); // More random padding
 
     *PacketLength = *HeaderLength + PayloadLength + CXPLAT_ENCRYPTION_OVERHEAD;
     if (*PacketLength + PacketNumberLength >= BufferLength) {
-        // Clamp payload to fit in buffer
-        PayloadLength = BufferLength - *HeaderLength - CXPLAT_ENCRYPTION_OVERHEAD - PacketNumberLength - 1;
+        // Clamp the padding to fit in buffer
+        PayloadLength = BufferSize;
         *PacketLength = *HeaderLength + PayloadLength + CXPLAT_ENCRYPTION_OVERHEAD;
     }
     QuicVarIntEncode2Bytes(
@@ -1047,6 +1112,27 @@ void FinalizeLongHeaderPacket(
     }
 }
 
+//
+// Whether this send still has CRYPTO data to write. Asked of the frame types
+// as well as the cursor: a send that carries no CRYPTO frame -- the handshake's
+// ACK, for one -- has nothing to continue for.
+//
+bool CryptoDataRemains(
+    _In_ const PacketParams* PacketParams,
+    _In_opt_ const TlsContext* ClientContext
+    )
+{
+    if (ClientContext == nullptr) {
+        return false;
+    }
+    for (uint8_t i = 0; i < PacketParams->NumFrames && i < 2; ++i) {
+        if (PacketParams->FrameTypes[i] == QUIC_FRAME_CRYPTO) {
+            return PacketParams->CryptoOffset < ClientContext->State.BufferLength;
+        }
+    }
+    return false;
+}
+
 void BuildAndSendLongHeaderPackets(
     _In_ CXPLAT_SOCKET* Binding,
     _In_ CXPLAT_ROUTE* Route,
@@ -1060,8 +1146,23 @@ void BuildAndSendLongHeaderPackets(
     CXPLAT_SEND_DATA* SendData = CxPlatSendDataAlloc(Binding, &SendConfig);
     CXPLAT_FRE_ASSERT(SendData != nullptr);
 
+    //
+    // Each send writes the flight from its start, so the handshake's wait loop
+    // resending an unanswered Initial sends the same bytes again.
+    //
+    PacketParams->CryptoOffset = 0;
+
     uint8_t numPacketsSent = 0;
-    while (!CxPlatSendDataIsFull(SendData) && numPacketsSent <= PacketParams->NumPackets) {
+    //
+    // NumPackets is how many extra packets a fuzzing send asks for, and is
+    // zero for the handshake's own sends. A well-formed send keeps going past
+    // it while the flight has more to write, since a ClientHello offering an
+    // ML-KEM key share takes two packets and one of them is no use to the
+    // peer on its own.
+    //
+    while (!CxPlatSendDataIsFull(SendData) &&
+           (numPacketsSent <= PacketParams->NumPackets ||
+            (!FuzzPacket && CryptoDataRemains(PacketParams, ClientContext)))) {
 
         QUIC_BUFFER* SendBuffer =
             CxPlatSendDataAllocBuffer(SendData, DatagramLength);
@@ -1118,7 +1219,12 @@ void BuildAndSendLongHeaderPackets(
         Stats.SendDatagrams++;
         numPacketsSent++;
 
-        if (!FuzzPacket) {
+        if (!FuzzPacket && !CryptoDataRemains(PacketParams, ClientContext)) {
+            //
+            // A well-formed send stops once it has nothing left to say, which
+            // takes more than one packet when the flight does not fit in one
+            // (see WriteCryptoFrame).
+            //
             break;
         }
     }
@@ -1395,7 +1501,35 @@ bool CompleteHandshake(
     //
     uint8_t CryptoBuffer[8192];
     uint32_t CryptoBufferOffset = 0;
-    while (PacketQueue != nullptr) { // TODO - Handle race conditions where packets aren't all here yet
+    //
+    // Set when a CRYPTO frame carried part of a TLS message and the rest has
+    // not arrived: the one case where waiting for another packet is worth
+    // anything. A flight spanning several packets is ordinary once ML-KEM key
+    // shares are offered, and giving up here is what used to abandon the
+    // connection and start another rather than ever reaching 1-RTT.
+    //
+    bool AwaitingMoreCrypto = false;
+    for (;;) {
+        //
+        // Polled rather than waited for on RecvPacketEvent: that event is
+        // manual reset, stays set from the packets already taken off the
+        // queue, and is only reset at the end of the outer fuzzing iteration,
+        // so it cannot answer "has more arrived since".
+        //
+        // Short, and only while a message is incomplete. The rest of a flight
+        // is already in flight when the first part arrives -- microseconds
+        // away on loopback -- while waiting on the chance of one costs the
+        // fuzzer the connections it could have been starting instead.
+        //
+        uint32_t EmptyPolls = 0;
+        while (PacketQueue == nullptr) {
+            if (!AwaitingMoreCrypto ||
+                ++EmptyPolls > 10 ||
+                CxPlatTimeDiff64(StartTimeMs, CxPlatTimeMs64()) >= RunTimeMs) {
+                return false;
+            }
+            CxPlatSleep(5);
+        }
         QUIC_RX_PACKET* Packet = PacketQueue;
         PacketScope PacketScope(Packet);
         PacketQueueLock.Acquire();
@@ -1441,6 +1575,14 @@ bool CompleteHandshake(
                         Payload,
                         &PayloadOffset,
                         &Frame));
+                if (Frame.Offset + Frame.Length > sizeof(CryptoBuffer)) {
+                    //
+                    // More than the reassembly buffer holds. The server's
+                    // flight grew with ML-KEM key shares, and this copy had no
+                    // bound of its own.
+                    //
+                    continue;
+                }
                 CxPlatCopyMemory(
                     CryptoBuffer + (uint32_t)Frame.Offset,
                     Frame.Data,
@@ -1451,6 +1593,10 @@ bool CompleteHandshake(
                     QuicCryptoTlsGetCompleteTlsMessagesLength(
                         CryptoBuffer + CryptoBufferOffset, RecvBufferLength);
                 if (RecvBufferLength == 0) {
+                    //
+                    // Part of a TLS message: the rest is in another packet.
+                    //
+                    AwaitingMoreCrypto = true;
                     continue;
                 }
 
@@ -1463,6 +1609,7 @@ bool CompleteHandshake(
                         &ClientContext->State);
                 CXPLAT_FRE_ASSERT(!(Result & CXPLAT_TLS_RESULT_ERROR));
 
+                AwaitingMoreCrypto = false;
                 CryptoBufferOffset += RecvBufferLength;
                 if (Packet->LH->Type == QUIC_INITIAL_V1) {
                     //
@@ -1481,7 +1628,10 @@ bool CompleteHandshake(
             return true;
         }
     }
-    return false;
+    //
+    // Unreachable: every way out of the loop above returns. Saying nothing
+    // here is what MSVC's C4702 asks for.
+    //
 }
 
 void FuzzHandshake(
