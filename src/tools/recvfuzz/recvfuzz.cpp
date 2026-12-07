@@ -126,10 +126,11 @@ struct PacketParams {
     QUIC_FRAME_TYPE FrameTypes[2];
     uint64_t LargestAcknowledge; // For ACK Frame
     //
-    // How much of the client's TLS output the CRYPTO frames of the send in
-    // progress have written. Reset at the start of each send, so a
-    // retransmission -- which is what the handshake's wait loop does when the
-    // server does not answer -- writes the same flight again.
+    // How far into the client's TLS output the CRYPTO frames of the packet in
+    // progress have written, as an index into State.Buffer. Set to the base of
+    // the encryption level the packet carries, so a retransmission -- which is
+    // what the handshake's wait loop does when the server does not answer --
+    // writes the same flight again.
     //
     uint16_t CryptoOffset;
 };
@@ -802,6 +803,41 @@ void WriteStreamFrame(
     *Offset += ActualDataLength;
 }
 
+//
+// Where the crypto data a packet type carries starts and ends within
+// State.Buffer, which holds every level's output end to end with
+// BufferOffsetHandshake and BufferOffset1Rtt marking the boundaries. A level
+// the client has produced nothing for yet comes back empty, so a packet for it
+// carries no CRYPTO frame rather than the previous level's bytes.
+//
+void
+CryptoLevelBounds(
+    _In_ const CXPLAT_TLS_PROCESS_STATE* State,
+    _In_ QUIC_LONG_HEADER_TYPE_V1 PacketType,
+    _Out_ uint16_t* Base,
+    _Out_ uint16_t* End
+    )
+{
+    if (PacketType == QUIC_INITIAL_V1 || PacketType == QUIC_INITIAL_V2) {
+        *Base = 0;
+        *End = State->BufferOffsetHandshake != 0 ?
+            (uint16_t)State->BufferOffsetHandshake : (uint16_t)State->BufferLength;
+    } else if (PacketType == QUIC_HANDSHAKE_V1 || PacketType == QUIC_HANDSHAKE_V2) {
+        *Base = (uint16_t)State->BufferOffsetHandshake;
+        *End = State->BufferOffset1Rtt != 0 ?
+            (uint16_t)State->BufferOffset1Rtt : (uint16_t)State->BufferLength;
+        if (State->BufferOffsetHandshake == 0) {
+            *Base = *End = (uint16_t)State->BufferLength;
+        }
+    } else {
+        *Base = (uint16_t)State->BufferOffset1Rtt;
+        *End = (uint16_t)State->BufferLength;
+        if (State->BufferOffset1Rtt == 0) {
+            *Base = *End = (uint16_t)State->BufferLength;
+        }
+    }
+}
+
 void WriteCryptoFrame(
     _Inout_ uint16_t* Offset,
     _In_ uint16_t BufferLength,
@@ -832,29 +868,18 @@ void WriteCryptoFrame(
     // unwritten and the handshake with nothing to answer.
     //
     // The offset a CRYPTO frame carries is within its encryption level, while
-    // State.Buffer holds each level's output end to end, with
-    // BufferOffsetHandshake and BufferOffset1Rtt marking where the next one
-    // starts. So a chunk is clipped to the level it begins in, and the frame's
-    // offset is measured from that level's base.
+    // State.Buffer holds each level's output end to end. So a chunk is clipped
+    // to the level this packet is for, and the frame's offset is measured from
+    // that level's base.
     //
     const CXPLAT_TLS_PROCESS_STATE* State = &ClientContext->State;
-    if (PacketParams->CryptoOffset >= State->BufferLength) {
-        return; // Nothing left of this flight to write.
+    uint16_t LevelBase, LevelEnd;
+    CryptoLevelBounds(State, PacketParams->PacketType, &LevelBase, &LevelEnd);
+    if (PacketParams->CryptoOffset < LevelBase) {
+        PacketParams->CryptoOffset = LevelBase;
     }
-
-    uint16_t LevelBase = 0;
-    uint16_t LevelEnd = State->BufferLength;
-    if (State->BufferOffset1Rtt != 0 &&
-        PacketParams->CryptoOffset >= State->BufferOffset1Rtt) {
-        LevelBase = (uint16_t)State->BufferOffset1Rtt;
-    } else if (State->BufferOffsetHandshake != 0 &&
-        PacketParams->CryptoOffset >= State->BufferOffsetHandshake) {
-        LevelBase = (uint16_t)State->BufferOffsetHandshake;
-        if (State->BufferOffset1Rtt != 0) {
-            LevelEnd = (uint16_t)State->BufferOffset1Rtt;
-        }
-    } else if (State->BufferOffsetHandshake != 0) {
-        LevelEnd = (uint16_t)State->BufferOffsetHandshake;
+    if (PacketParams->CryptoOffset >= LevelEnd) {
+        return; // Nothing left of this level to write.
     }
 
     //
@@ -1127,7 +1152,10 @@ bool CryptoDataRemains(
     }
     for (uint8_t i = 0; i < PacketParams->NumFrames && i < 2; ++i) {
         if (PacketParams->FrameTypes[i] == QUIC_FRAME_CRYPTO) {
-            return PacketParams->CryptoOffset < ClientContext->State.BufferLength;
+            uint16_t LevelBase, LevelEnd;
+            CryptoLevelBounds(
+                &ClientContext->State, PacketParams->PacketType, &LevelBase, &LevelEnd);
+            return PacketParams->CryptoOffset < LevelEnd;
         }
     }
     return false;
@@ -1147,8 +1175,9 @@ void BuildAndSendLongHeaderPackets(
     CXPLAT_FRE_ASSERT(SendData != nullptr);
 
     //
-    // Each send writes the flight from its start, so the handshake's wait loop
-    // resending an unanswered Initial sends the same bytes again.
+    // Each send writes the flight from the start of the level it is for, so
+    // the handshake's wait loop resending an unanswered Initial sends the same
+    // bytes again. WriteCryptoFrame moves the cursor up to that level's base.
     //
     PacketParams->CryptoOffset = 0;
 
@@ -1168,6 +1197,16 @@ void BuildAndSendLongHeaderPackets(
             CxPlatSendDataAllocBuffer(SendData, DatagramLength);
         CXPLAT_FRE_ASSERT(SendBuffer != nullptr);
         CxPlatZeroMemory(SendBuffer->Buffer, DatagramLength);
+
+        if (FuzzPacket) {
+            //
+            // A fuzzing send asks for a run of packets to mutate, and each of
+            // them is meant to carry the flight rather than the next piece of
+            // it, so the cursor starts over for every packet. Only a
+            // well-formed send continues where the last packet stopped.
+            //
+            PacketParams->CryptoOffset = 0;
+        }
 
         uint16_t PacketLength = 0;
         uint16_t HeaderLength = 0;
@@ -1522,7 +1561,13 @@ bool CompleteHandshake(
         // fuzzer the connections it could have been starting instead.
         //
         uint32_t EmptyPolls = 0;
-        while (PacketQueue == nullptr) {
+        for (;;) {
+            PacketQueueLock.Acquire();
+            const bool QueueEmpty = PacketQueue == nullptr;
+            PacketQueueLock.Release();
+            if (!QueueEmpty) {
+                break;
+            }
             if (!AwaitingMoreCrypto ||
                 ++EmptyPolls > 10 ||
                 CxPlatTimeDiff64(StartTimeMs, CxPlatTimeMs64()) >= RunTimeMs) {
@@ -1575,11 +1620,16 @@ bool CompleteHandshake(
                         Payload,
                         &PayloadOffset,
                         &Frame));
-                if (Frame.Offset + Frame.Length > sizeof(CryptoBuffer)) {
+                if (Frame.Offset + Frame.Length > sizeof(CryptoBuffer) ||
+                    Frame.Offset + Frame.Length <= CryptoBufferOffset) {
                     //
-                    // More than the reassembly buffer holds. The server's
-                    // flight grew with ML-KEM key shares, and this copy had no
-                    // bound of its own.
+                    // More than the reassembly buffer holds, or nothing beyond
+                    // what TLS has already taken. The first is the server's
+                    // flight growing with ML-KEM key shares against a copy
+                    // that had no bound of its own; the second is a
+                    // retransmission, which the wait below stays around long
+                    // enough to see and which would wrap the length computed
+                    // just after this.
                     //
                     continue;
                 }

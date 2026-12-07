@@ -2641,6 +2641,14 @@ CxPlatTlsInitialize(
         goto Exit;
     }
 
+    if (Config->CompactKeyShare) {
+        //
+        // Keeps a ClientHello inside one datagram for callers that cannot
+        // split one. See CXPLAT_TLS_CONFIG.
+        //
+        SSL_set1_groups_list(TlsContext->Ssl, "secp256r1:x25519");
+    }
+
     if (!TlsContext->IsQMux) {
         if (!SSL_set_quic_tls_cbs(TlsContext->Ssl, OpenSslQuicDispatch, NULL)) {
             QuicTraceEvent(
