@@ -2563,6 +2563,11 @@ TEST_P(WithFamilyArgs, ClientBlockedSourcePort) {
     }
 }
 
+#if QUIC_TEST_DATAPATH_HOOKS_ENABLED
+//
+// Drops a packet through the test datapath hooks, which only exist in debug
+// builds.
+//
 TEST_P(WithFamilyArgs, SplitClientHelloSourceCid) {
     TestLoggerT<ParamType> Logger("QuicTestSplitClientHelloSourceCid", GetParam());
     if (TestingKernelMode) {
@@ -2572,7 +2577,6 @@ TEST_P(WithFamilyArgs, SplitClientHelloSourceCid) {
     }
 }
 
-#if QUIC_TEST_DATAPATH_HOOKS_ENABLED
 TEST_P(WithFamilyArgs, RebindPort) {
 #if defined(QUIC_API_ENABLE_PREVIEW_FEATURES)
     if (UseQTIP) {
